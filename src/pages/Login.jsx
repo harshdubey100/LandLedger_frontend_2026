@@ -26,5 +26,5 @@ export default function Login() {
     <form onSubmit={submit} className="form-stack"><label>Email address<input type="email" autoComplete="username" placeholder="you@example.com" value={form.email} onChange={e => setForm({ ...form, email: e.target.value })} required /></label><label>Password<input type="password" autoComplete="current-password" placeholder="Enter your password" value={form.password} onChange={e => setForm({ ...form, password: e.target.value })} required /></label>
       {error && <div className="alert alert-error">{error}</div>}<button className="button button-primary button-full" disabled={loading}>{loading ? <Spinner label="Signing in..." small /> : "Sign in"}</button>
     </form><p className="auth-switch">New to LandLedger? <Link to="/register">Create an account</Link></p>
-  </section><p className="auth-foot">Academic prototype · Never share your wallet recovery phrase.</p></main>;
+  </section></main>;
 }

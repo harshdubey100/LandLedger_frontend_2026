@@ -43,6 +43,6 @@ export default function LandDetails() {
       </section></div>
     <OnChainActions landId={landId} />
     <section className="section-card history-card"><div className="section-heading"><div><h2>Activity history</h2><p className="muted">Recorded application events for this parcel.</p></div><span className="count-pill">{events.length} events</span></div>{events.length === 0 ? <div className="empty-state compact"><p>No activity has been recorded yet.</p></div> : <div className="timeline">{events.map(event => <div className="timeline-item" key={event.eventId}><span className="timeline-dot"/><div><strong>{event.eventType}</strong><p>{event.initiatedBy || "System"} · {event.timestamp ? new Date(event.timestamp).toLocaleString() : "Time unavailable"}</p>{event.chainTxId && <a href={`https://sepolia.etherscan.io/tx/${event.chainTxId}`} target="_blank" rel="noreferrer">View Sepolia transaction ↗</a>}</div></div>)}</div>}</section>
-    <p className="disclaimer">Prototype notice: do not use this application as an official land registry. Blockchain transaction submission is currently disabled by default until the role-specific wallet signing flow is configured.</p>
+    
   </main></div>;
 }

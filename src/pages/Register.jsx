@@ -18,5 +18,5 @@ export default function Register() {
       <div className="notice">Your account is created for the application. Wallet ownership and government identity verification are not performed by this demo form.</div>
       {error && <div className="alert alert-error">{error}</div>}<button className="button button-primary button-full" disabled={loading}>{loading ? <Spinner label="Creating account..." small /> : "Create account"}</button>
     </form><p className="auth-switch">Already registered? <Link to="/login">Sign in</Link></p>
-  </section><p className="auth-foot">Academic prototype · Keep your account credentials private.</p></main>;
+  </section></main>;
 }
