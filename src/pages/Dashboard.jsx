@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+
+import { useEffect, useState, useCallback } from "react";
 import { Link } from "react-router-dom";
 import { api, currentUser, logout } from "../api.js";
 import Spinner from "../components/Spinner.jsx";
@@ -12,98 +13,164 @@ const roleNames = {
   COURT: "Court",
   ADMIN: "Administrator",
 };
+
+const initialApplication = {
+  stateCode: "",
+  districtCode: "",
+  tehsilCode: "",
+  villageCode: "",
+  surveyNumber: "",
+  totalArea: "",
+  areaUnit: "ACRE",
+  landType: "AGRICULTURAL",
+  landUse: "",
+};
+
+function Status({ value }) {
+  const status = value || "UNKNOWN";
+  return (
+    <span className={`status-tag status-${status.toLowerCase()}`}>
+      {status.replaceAll("_", " ")}
+    </span>
+  );
+}
+
 export default function Dashboard() {
-  const [lands, setLands] = useState([]);
-  const [error, setError] = useState("");
-  const [loading, setLoading] = useState(true);
-  const [creating, setCreating] = useState(false);
-  const [createError, setCreateError] = useState("");
-  const [createMessage, setCreateMessage] = useState("");
-  const [newLand, setNewLand] = useState({
-    landId: "",
-    stateCode: "",
-    districtCode: "",
-    tehsilCode: "",
-    villageCode: "",
-    surveyNumber: "",
-    totalArea: "",
-    areaUnit: "ACRE",
-    landType: "AGRICULTURAL",
-    landUse: "",
-    currentOwnerId: "",
-    boundaries: "{}",
-  });
   const user = currentUser();
-  useEffect(() => {
-    let active = true;
-    api("/lands")
-      .then((data) => {
-        if (active) setLands(data);
-      })
-      .catch((e) => {
-        if (active) setError(e.message);
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
-  const isOfficial = user && !["OWNER", "BUYER"].includes(user.role);
-  async function createLand(e) {
-    e.preventDefault();
-    setCreating(true);
-    setCreateError("");
-    setCreateMessage("");
+  const isOwner = user?.role === "OWNER";
+  const isRegistrar = user?.role === "REGISTRAR";
+
+  const [lands, setLands] = useState([]);
+  const [pending, setPending] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+
+  const [application, setApplication] = useState(initialApplication);
+  const [submitting, setSubmitting] = useState(false);
+  const [formError, setFormError] = useState("");
+  const [message, setMessage] = useState("");
+
+  const [actionId, setActionId] = useState("");
+  const [actionError, setActionError] = useState("");
+
+  const refresh = useCallback(async () => {
+    setError("");
     try {
-      const payload = { ...newLand, totalArea: Number(newLand.totalArea) };
-      try {
-        payload.boundaries = JSON.parse(newLand.boundaries || "{}");
-      } catch {
-        throw new Error(
-          'Boundaries must be valid JSON, for example {"north":"Plot 1"}.',
-        );
+      const records = await api("/lands");
+      setLands(Array.isArray(records) ? records : []);
+
+      if (isRegistrar) {
+        const applications = await api("/lands/applications/pending");
+        setPending(Array.isArray(applications) ? applications : []);
       }
-      const created = await api("/lands", {
+    } catch (e) {
+      setError(e.message || "Unable to load dashboard data.");
+    } finally {
+      setLoading(false);
+    }
+  }, [isRegistrar]);
+
+  useEffect(() => {
+    refresh();
+  }, [refresh]);
+
+  function changeApplication(e) {
+    setApplication((old) => ({
+      ...old,
+      [e.target.name]: e.target.value,
+    }));
+  }
+
+  async function submitApplication(e) {
+    e.preventDefault();
+    setSubmitting(true);
+    setFormError("");
+    setMessage("");
+
+    try {
+      const payload = {
+        ...application,
+        totalArea: Number(application.totalArea),
+      };
+
+      if (!Number.isFinite(payload.totalArea) || payload.totalArea <= 0) {
+        throw new Error("Enter a valid land area greater than zero.");
+      }
+
+      const result = await api("/lands/applications", {
         method: "POST",
         body: JSON.stringify(payload),
       });
-      setCreateMessage(`Land record ${created.landId} created.`);
-      setNewLand({
-        landId: "",
-        stateCode: "",
-        districtCode: "",
-        tehsilCode: "",
-        villageCode: "",
-        surveyNumber: "",
-        totalArea: "",
-        areaUnit: "ACRE",
-        landType: "AGRICULTURAL",
-        landUse: "",
-        currentOwnerId: "",
-        boundaries: "{}",
-      });
-      const refreshed = await api("/lands");
-      setLands(refreshed);
+
+      setMessage(
+        `Application submitted successfully. Reference: ${
+          result.applicationId || result.landId || "Submitted"
+        }`
+      );
+      setApplication(initialApplication);
+      await refresh();
     } catch (e) {
-      setCreateError(e.message);
+      setFormError(e.message || "Application could not be submitted.");
     } finally {
-      setCreating(false);
+      setSubmitting(false);
     }
   }
-  function changeLand(e) {
-    setNewLand((v) => ({ ...v, [e.target.name]: e.target.value }));
+
+  async function approveApplication(landId) {
+    if (!window.confirm(`Approve application ${landId}?`)) return;
+
+    setActionId(landId);
+    setActionError("");
+
+    try {
+      await api(`/lands/applications/${encodeURIComponent(landId)}/approve`, {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+      await refresh();
+    } catch (e) {
+      setActionError(e.message || "Approval failed.");
+    } finally {
+      setActionId("");
+    }
   }
+
+  async function rejectApplication(landId) {
+    const reason = window.prompt("Enter the reason for rejection:");
+    if (reason === null) return;
+
+    if (!reason.trim()) {
+      setActionError("Please enter a rejection reason.");
+      return;
+    }
+
+    setActionId(landId);
+    setActionError("");
+
+    try {
+      await api(`/lands/applications/${encodeURIComponent(landId)}/reject`, {
+        method: "POST",
+        body: JSON.stringify({ reason: reason.trim() }),
+      });
+      await refresh();
+    } catch (e) {
+      setActionError(e.message || "Rejection failed.");
+    } finally {
+      setActionId("");
+    }
+  }
+
   return (
     <div className="app-page">
       <header className="app-topbar">
         <Link to="/" className="brand">
           <span className="brand-mark">L</span>
           <span>
-            LandLedger<small>WORKSPACE</small>
+            LandLedger
+            <small>WORKSPACE</small>
           </span>
         </Link>
+
         <div className="account-area">
           <div className="avatar">
             {(user?.email || "U").slice(0, 1).toUpperCase()}
@@ -117,29 +184,39 @@ export default function Dashboard() {
           </button>
         </div>
       </header>
+
       <main className="workspace">
         <div className="page-heading">
           <div>
             <div className="eyebrow">YOUR WORKSPACE</div>
             <h1>
-              {isOfficial ? "Land records overview" : "Your land records"}
+              {isRegistrar
+                ? "Registrar dashboard"
+                : isOwner
+                  ? "Your land applications"
+                  : "Land records overview"}
             </h1>
             <p className="muted">
-              {isOfficial
-                ? "Review records and carry out actions permitted for your role."
-                : "View parcels associated with your account and review their activity."}
+              {isRegistrar
+                ? "Review owner applications and register approved land records."
+                : isOwner
+                  ? "Submit land details and track the registrar's decision."
+                  : "View land records and activity permitted for your role."}
             </p>
           </div>
+
           <Link to="/verify" className="button button-outline">
             Public verification ↗
           </Link>
         </div>
+
         <div className="stat-grid">
           <div className="stat-card">
-            <span>VISIBLE RECORDS</span>
+            <span>{isRegistrar ? "TOTAL LAND RECORDS" : "YOUR RECORDS"}</span>
             <strong>{loading ? "—" : lands.length}</strong>
-            <small>Land parcels available to this account</small>
+            <small>Records visible to this account</small>
           </div>
+
           <div className="stat-card">
             <span>YOUR ROLE</span>
             <strong className="role-value">
@@ -147,118 +224,216 @@ export default function Dashboard() {
             </strong>
             <small>Access is controlled by backend permissions</small>
           </div>
+
           <div className="stat-card">
-            <span>
-              {user?.ownerId ? "YOUR OWNER REFERENCE" : "NETWORK MODE"}
-            </span>
+            <span>{isRegistrar ? "PENDING APPLICATIONS" : "OWNER REFERENCE"}</span>
             <strong className="role-value">
-              {user?.ownerId || "Database mode"}
+              {loading
+                ? "—"
+                : isRegistrar
+                  ? pending.length
+                  : user?.ownerId || "—"}
             </strong>
             <small>
-              {user?.ownerId
-                ? "Share this reference with the other party for a sale request"
-                : "Blockchain writes are disabled until wallet signing is configured"}
+              {isRegistrar
+                ? "Applications awaiting your review"
+                : "Your account reference"}
             </small>
           </div>
         </div>
-        {user?.role === "REGISTRAR" && (
+
+        {isOwner && (
           <section className="section-card">
             <div className="section-heading">
               <div>
-                <h2>Register a land parcel</h2>
+                <h2>Submit a land application</h2>
                 <p className="muted">
-                  Create a record and assign it to an existing owner reference.
+                  Enter the land details. Your application will be sent to the
+                  registrar for review.
                 </p>
               </div>
             </div>
-            <form className="land-create-form" onSubmit={createLand}>
+
+            <form className="land-create-form" onSubmit={submitApplication}>
               {[
-                ["landId", "Land ID"],
-                ["stateCode", "State code"],
-                ["districtCode", "District code"],
-                ["tehsilCode", "Tehsil code"],
-                ["villageCode", "Village code"],
+                ["stateCode", "State"],
+                ["districtCode", "District"],
+                ["tehsilCode", "Tehsil"],
+                ["villageCode", "Village"],
                 ["surveyNumber", "Survey number"],
                 ["totalArea", "Total area"],
-                ["currentOwnerId", "Owner reference ID"],
-                ["landUse", "Land use"],
+                ["landUse", "Land use / purpose"],
               ].map(([name, label]) => (
                 <label key={name}>
                   {label}
                   <input
                     name={name}
-                    value={newLand[name]}
-                    onChange={changeLand}
-                    required={!["landUse"].includes(name)}
+                    value={application[name]}
+                    onChange={changeApplication}
+                    required={name !== "landUse"}
                     type={name === "totalArea" ? "number" : "text"}
                     min={name === "totalArea" ? "0.0001" : undefined}
                     step={name === "totalArea" ? "0.0001" : undefined}
+                    placeholder={`Enter ${label.toLowerCase()}`}
                   />
                 </label>
               ))}
+
               <label>
                 Area unit
                 <select
                   name="areaUnit"
-                  value={newLand.areaUnit}
-                  onChange={changeLand}
+                  value={application.areaUnit}
+                  onChange={changeApplication}
                 >
-                  <option>ACRE</option>
-                  <option>HECTARE</option>
-                  <option>SQFT</option>
+                  <option value="ACRE">Acre</option>
+                  <option value="HECTARE">Hectare</option>
+                  <option value="SQFT">Square feet</option>
                 </select>
               </label>
+
               <label>
                 Land type
                 <select
                   name="landType"
-                  value={newLand.landType}
-                  onChange={changeLand}
+                  value={application.landType}
+                  onChange={changeApplication}
                 >
-                  <option>AGRICULTURAL</option>
-                  <option>RESIDENTIAL</option>
-                  <option>COMMERCIAL</option>
-                  <option>INDUSTRIAL</option>
+                  <option value="AGRICULTURAL">Agricultural</option>
+                  <option value="RESIDENTIAL">Residential</option>
+                  <option value="COMMERCIAL">Commercial</option>
+                  <option value="INDUSTRIAL">Industrial</option>
                 </select>
               </label>
-              <label className="span-all">
-                Boundaries (JSON)
-                <input
-                  name="boundaries"
-                  value={newLand.boundaries}
-                  onChange={changeLand}
-                />
-              </label>
-              {createError && (
-                <div className="alert alert-error span-all">{createError}</div>
+
+              {formError && (
+                <div className="alert alert-error span-all">{formError}</div>
               )}
-              {createMessage && (
-                <div className="alert alert-success span-all">
-                  {createMessage}
-                </div>
+
+              {message && (
+                <div className="alert alert-success span-all">{message}</div>
               )}
-              <button className="button button-primary" disabled={creating}>
-                {creating ? (
-                  <Spinner label="Saving land record..." small />
+
+              <button
+                className="button button-primary"
+                disabled={submitting}
+                type="submit"
+              >
+                {submitting ? (
+                  <Spinner label="Submitting application..." small />
                 ) : (
-                  "Create land record"
+                  "Submit for registrar approval"
                 )}
               </button>
             </form>
           </section>
         )}
+
+        {isRegistrar && (
+          <section className="section-card">
+            <div className="section-heading">
+              <div>
+                <h2>Pending applications</h2>
+                <p className="muted">
+                  Review submitted land details before registration.
+                </p>
+              </div>
+              <span className="count-pill">
+                {loading ? "Loading" : `${pending.length} pending`}
+              </span>
+            </div>
+
+            {actionError && (
+              <div className="alert alert-error">{actionError}</div>
+            )}
+
+            {loading ? (
+              <div className="loading-panel">
+                <Spinner label="Loading applications..." />
+              </div>
+            ) : pending.length === 0 ? (
+              <div className="empty-state">
+                <div className="empty-icon">✓</div>
+                <h3>No pending applications</h3>
+                <p>New owner applications will appear here.</p>
+              </div>
+            ) : (
+              <div className="table-wrap">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>APPLICATION ID</th>
+                      <th>OWNER</th>
+                      <th>SURVEY NUMBER</th>
+                      <th>LOCATION</th>
+                      <th>AREA</th>
+                      <th>ACTIONS</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {pending.map((land) => (
+                      <tr key={land.landId}>
+                        <td>
+                          <strong>{land.landId}</strong>
+                          <small>
+                            <Status value={land.currentStatus} />
+                          </small>
+                        </td>
+                        <td>{land.currentOwnerId || "—"}</td>
+                        <td>{land.surveyNumber || "—"}</td>
+                        <td>
+                          {[
+                            land.villageCode,
+                            land.tehsilCode,
+                            land.districtCode,
+                            land.stateCode,
+                          ]
+                            .filter(Boolean)
+                            .join(", ") || "—"}
+                        </td>
+                        <td>
+                          {land.totalArea ?? "—"} {land.areaUnit || ""}
+                        </td>
+                        <td>
+                          <div className="account-area">
+                            <button
+                              className="button button-primary"
+                              disabled={actionId === land.landId}
+                              onClick={() => approveApplication(land.landId)}
+                            >
+                              {actionId === land.landId ? "Working..." : "Approve"}
+                            </button>
+                            <button
+                              className="button button-outline"
+                              disabled={actionId === land.landId}
+                              onClick={() => rejectApplication(land.landId)}
+                            >
+                              Reject
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        )}
+
         <section className="section-card">
           <div className="section-heading">
             <div>
-              <h2>Land parcels</h2>
+              <h2>{isOwner ? "Your applications and land records" : "Land parcels"}</h2>
               <p className="muted">
-                Select a record to view details and event history.
+                Track the current status of each record.
               </p>
             </div>
             <span className="count-pill">
               {loading ? "Loading" : `${lands.length} records`}
             </span>
           </div>
+
           {loading ? (
             <div className="loading-panel">
               <Spinner label="Loading land records..." />
@@ -270,9 +445,9 @@ export default function Dashboard() {
               <div className="empty-icon">⌂</div>
               <h3>No land records found</h3>
               <p>
-                {user?.role === "OWNER" || user?.role === "BUYER"
-                  ? "No parcels are currently linked to your account."
-                  : "There are no land parcels in the database yet."}
+                {isOwner
+                  ? "Submit a land application above to get started."
+                  : "There are no land parcels visible to this account yet."}
               </p>
             </div>
           ) : (
@@ -280,7 +455,7 @@ export default function Dashboard() {
               <table className="data-table">
                 <thead>
                   <tr>
-                    <th>LAND ID</th>
+                    <th>LAND / APPLICATION ID</th>
                     <th>SURVEY NUMBER</th>
                     <th>AREA</th>
                     <th>STATUS</th>
@@ -299,19 +474,19 @@ export default function Dashboard() {
                         {land.totalArea ?? "—"} {land.areaUnit || ""}
                       </td>
                       <td>
-                        <span
-                          className={`status-tag status-${(land.currentStatus || "unknown").toLowerCase()}`}
-                        >
-                          {land.currentStatus || "UNKNOWN"}
-                        </span>
+                        <Status value={land.currentStatus} />
                       </td>
                       <td>
-                        <Link
-                          className="table-link"
-                          to={`/land/${land.landId}`}
-                        >
-                          View record →
-                        </Link>
+                        {land.currentStatus === "AVAILABLE" ? (
+                          <Link
+                            className="table-link"
+                            to={`/land/${land.landId}`}
+                          >
+                            View record →
+                          </Link>
+                        ) : (
+                          <span className="muted">Application status</span>
+                        )}
                       </td>
                     </tr>
                   ))}
