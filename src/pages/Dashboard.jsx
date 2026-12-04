@@ -36,6 +36,47 @@ function Status({ value }) {
   );
 }
 
+function PartyDetails({ title, name, ownerId, phone, address, kycStatus }) {
+  return (
+    <div className="party-details">
+      <strong>{title}</strong>
+      <div><b>Name:</b> {name || "—"}</div>
+      <div><b>Owner reference:</b> {ownerId || "—"}</div>
+      <div><b>Phone:</b> {phone || "—"}</div>
+      <div><b>Address:</b> {address || "—"}</div>
+      <div><b>KYC:</b> <Status value={kycStatus} /></div>
+    </div>
+  );
+}
+
+function SaleLandDetails({ sale }) {
+  return (
+    <div className="sale-land-details">
+      <strong>Land parcel: {sale.landId || "—"}</strong>
+      <div><b>Survey number:</b> {sale.surveyNumber || "—"}</div>
+      <div>
+        <b>Location:</b>{" "}
+        {[
+          sale.villageCode,
+          sale.tehsilCode,
+          sale.districtCode,
+          sale.stateCode,
+        ].filter(Boolean).join(", ") || "—"}
+      </div>
+      <div>
+        <b>Area:</b> {sale.totalArea ?? "—"} {sale.areaUnit || ""}
+      </div>
+      <div>
+        <b>Offer price:</b>{" "}
+        {sale.salePrice == null
+          ? "—"
+          : `₹${Number(sale.salePrice).toLocaleString("en-IN")}`}
+      </div>
+      <div><b>Sale status:</b> <Status value={sale.status} /></div>
+    </div>
+  );
+}
+
 export default function Dashboard() {
   const user = currentUser();
 
@@ -50,6 +91,8 @@ export default function Dashboard() {
   const [lands, setLands] = useState([]);
   const [pending, setPending] = useState([]);
   const [incomingSales, setIncomingSales] = useState([]);
+  const [outgoingSales, setOutgoingSales] = useState([]);
+  const [acceptedSales, setAcceptedSales] = useState([]);
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -70,20 +113,30 @@ export default function Dashboard() {
       setLands(Array.isArray(records) ? records : []);
 
       if (isRegistrar) {
-        const applications = await api("/lands/applications/pending");
+        const [applications, accepted] = await Promise.all([
+          api("/lands/applications/pending"),
+          api("/lands/sales/accepted"),
+        ]);
+
         setPending(Array.isArray(applications) ? applications : []);
+        setAcceptedSales(Array.isArray(accepted) ? accepted : []);
       }
 
       if (isBuyer) {
         const offers = await api("/lands/sales/incoming");
         setIncomingSales(Array.isArray(offers) ? offers : []);
       }
+
+      if (isOwner) {
+        const offers = await api("/lands/sales/outgoing");
+        setOutgoingSales(Array.isArray(offers) ? offers : []);
+      }
     } catch (e) {
       setError(e.message || "Unable to load dashboard data.");
     } finally {
       setLoading(false);
     }
-  }, [isRegistrar, isBuyer]);
+  }, [isRegistrar, isBuyer, isOwner]);
 
   useEffect(() => {
     refresh();
@@ -144,6 +197,7 @@ export default function Dashboard() {
         body: JSON.stringify({}),
       });
 
+      setMessage(`Application ${landId} approved successfully.`);
       await refresh();
     } catch (e) {
       setActionError(e.message || "Approval failed.");
@@ -170,6 +224,7 @@ export default function Dashboard() {
         body: JSON.stringify({ reason: reason.trim() }),
       });
 
+      setMessage(`Application ${landId} rejected.`);
       await refresh();
     } catch (e) {
       setActionError(e.message || "Rejection failed.");
@@ -192,12 +247,41 @@ export default function Dashboard() {
       });
 
       setMessage(
-        "Sale offer accepted. The ownership transfer is awaiting registrar registration."
+        "Sale offer accepted. Ownership transfer is awaiting registrar registration."
       );
 
       await refresh();
     } catch (e) {
       setActionError(e.message || "Could not accept sale offer.");
+    } finally {
+      setActionId("");
+    }
+  }
+
+  async function registerSale(landId) {
+    if (
+      !window.confirm(
+        `Register ownership transfer for land ${landId}? This will complete the sale workflow.`
+      )
+    ) return;
+
+    setActionId(landId);
+    setActionError("");
+    setMessage("");
+
+    try {
+      await api(`/lands/${encodeURIComponent(landId)}/sale/register`, {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+
+      setMessage(
+        `Ownership transfer for ${landId} registered successfully.`
+      );
+
+      await refresh();
+    } catch (e) {
+      setActionError(e.message || "Could not register ownership transfer.");
     } finally {
       setActionId("");
     }
@@ -247,9 +331,9 @@ export default function Dashboard() {
 
             <p className="muted">
               {isRegistrar
-                ? "Review owner applications and register approved land records."
+                ? "Review owner applications and complete ownership transfers."
                 : isOwner
-                  ? "Submit land details and track the registrar's decision."
+                  ? "Submit land details, track applications and review outgoing sale offers."
                   : isBuyer
                     ? "View land records and manage incoming purchase offers."
                     : "View land records and activity permitted for your role."}
@@ -292,7 +376,7 @@ export default function Dashboard() {
                   ? pending.length
                   : isBuyer
                     ? incomingSales.length
-                    : user?.ownerId || "—"}
+                    : user?.ownerId || user?.ownerID || "—"}
             </strong>
 
             <small>
@@ -304,6 +388,10 @@ export default function Dashboard() {
             </small>
           </div>
         </div>
+
+        {error && <div className="alert alert-error">{error}</div>}
+        {actionError && <div className="alert alert-error">{actionError}</div>}
+        {message && <div className="alert alert-success">{message}</div>}
 
         {isOwner && (
           <section className="section-card">
@@ -373,10 +461,6 @@ export default function Dashboard() {
                 <div className="alert alert-error span-all">{formError}</div>
               )}
 
-              {message && (
-                <div className="alert alert-success span-all">{message}</div>
-              )}
-
               <button
                 className="button button-primary"
                 disabled={submitting}
@@ -398,7 +482,7 @@ export default function Dashboard() {
               <div>
                 <h2>Incoming purchase offers</h2>
                 <p className="muted">
-                  Review offers sent to your owner reference.
+                  Review the land parcel and seller details before accepting.
                 </p>
               </div>
 
@@ -406,14 +490,6 @@ export default function Dashboard() {
                 {loading ? "Loading" : `${incomingSales.length} pending`}
               </span>
             </div>
-
-            {actionError && (
-              <div className="alert alert-error">{actionError}</div>
-            )}
-
-            {message && (
-              <div className="alert alert-success">{message}</div>
-            )}
 
             {loading ? (
               <div className="loading-panel">
@@ -425,172 +501,249 @@ export default function Dashboard() {
                 <p>Sale offers sent to your account will appear here.</p>
               </div>
             ) : (
-              <div className="table-wrap">
-                <table className="data-table">
-                  <thead>
-                    <tr>
-                      <th>LAND ID</th>
-                      <th>SELLER REFERENCE</th>
-                      <th>SURVEY NUMBER</th>
-                      <th>LOCATION</th>
-                      <th>AREA</th>
-                      <th>OFFER PRICE</th>
-                      <th>ACTION</th>
-                    </tr>
-                  </thead>
+              <div className="sale-list">
+                {incomingSales.map((offer) => (
+                  <div className="section-card" key={offer.saleId}>
+                    <SaleLandDetails sale={offer} />
 
-                  <tbody>
-                    {incomingSales.map((offer) => (
-                      <tr key={offer.saleId}>
-                        <td>
-                          <strong>{offer.landId}</strong>
-                        </td>
+                    <PartyDetails
+                      title="Seller details"
+                      name={offer.sellerName}
+                      ownerId={offer.sellerOwnerId || offer.sellerId}
+                      phone={offer.sellerPhone}
+                      address={offer.sellerAddress}
+                      kycStatus={offer.sellerKycStatus}
+                    />
 
-                        <td>{offer.sellerId || "—"}</td>
+                    <div className="sale-actions">
+                      <button
+                        className="button button-primary"
+                        disabled={actionId === offer.landId}
+                        onClick={() => acceptSale(offer.landId)}
+                      >
+                        {actionId === offer.landId
+                          ? "Working..."
+                          : "Accept offer"}
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
 
-                        <td>{offer.surveyNumber || "—"}</td>
+        {isOwner && (
+          <section className="section-card">
+            <div className="section-heading">
+              <div>
+                <h2>Outgoing sale offers</h2>
+                <p className="muted">
+                  Track offers you have sent and review buyer details.
+                </p>
+              </div>
 
-                        <td>
-                          {[
-                            offer.villageCode,
-                            offer.tehsilCode,
-                            offer.districtCode,
-                            offer.stateCode,
-                          ]
-                            .filter(Boolean)
-                            .join(", ") || "—"}
-                        </td>
+              <span className="count-pill">
+                {loading ? "Loading" : `${outgoingSales.length} offers`}
+              </span>
+            </div>
 
-                        <td>
-                          {offer.totalArea ?? "—"} {offer.areaUnit || ""}
-                        </td>
+            {loading ? (
+              <div className="loading-panel">
+                <Spinner label="Loading outgoing offers..." />
+              </div>
+            ) : outgoingSales.length === 0 ? (
+              <div className="empty-state">
+                <h3>No outgoing offers</h3>
+                <p>Your initiated land sale offers will appear here.</p>
+              </div>
+            ) : (
+              <div className="sale-list">
+                {outgoingSales.map((offer) => (
+                  <div className="section-card" key={offer.saleId}>
+                    <SaleLandDetails sale={offer} />
 
-                        <td>
-                          {offer.salePrice == null
-                            ? "—"
-                            : `₹${Number(offer.salePrice).toLocaleString("en-IN")}`}
-                        </td>
+                    <PartyDetails
+                      title="Buyer details"
+                      name={offer.buyerName}
+                      ownerId={offer.buyerOwnerId || offer.buyerId}
+                      phone={offer.buyerPhone}
+                      address={offer.buyerAddress}
+                      kycStatus={offer.buyerKycStatus}
+                    />
 
-                        <td>
-                          <button
-                            className="button button-primary"
-                            disabled={actionId === offer.landId}
-                            onClick={() => acceptSale(offer.landId)}
-                          >
-                            {actionId === offer.landId
-                              ? "Working..."
-                              : "Accept offer"}
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    <p className="muted">
+                      Waiting for the buyer to accept this offer.
+                    </p>
+                  </div>
+                ))}
               </div>
             )}
           </section>
         )}
 
         {isRegistrar && (
-          <section className="section-card">
-            <div className="section-heading">
-              <div>
-                <h2>Pending applications</h2>
-                <p className="muted">
-                  Review submitted land details before registration.
-                </p>
+          <>
+            <section className="section-card">
+              <div className="section-heading">
+                <div>
+                  <h2>Pending applications</h2>
+                  <p className="muted">
+                    Review submitted land details before registration.
+                  </p>
+                </div>
+
+                <span className="count-pill">
+                  {loading ? "Loading" : `${pending.length} pending`}
+                </span>
               </div>
 
-              <span className="count-pill">
-                {loading ? "Loading" : `${pending.length} pending`}
-              </span>
-            </div>
-
-            {actionError && (
-              <div className="alert alert-error">{actionError}</div>
-            )}
-
-            {loading ? (
-              <div className="loading-panel">
-                <Spinner label="Loading applications..." />
-              </div>
-            ) : pending.length === 0 ? (
-              <div className="empty-state">
-                <div className="empty-icon">✓</div>
-                <h3>No pending applications</h3>
-                <p>New owner applications will appear here.</p>
-              </div>
-            ) : (
-              <div className="table-wrap">
-                <table className="data-table">
-                  <thead>
-                    <tr>
-                      <th>APPLICATION ID</th>
-                      <th>OWNER</th>
-                      <th>SURVEY NUMBER</th>
-                      <th>LOCATION</th>
-                      <th>AREA</th>
-                      <th>ACTIONS</th>
-                    </tr>
-                  </thead>
-
-                  <tbody>
-                    {pending.map((land) => (
-                      <tr key={land.landId}>
-                        <td>
-                          <strong>{land.landId}</strong>
-                          <small>
-                            <Status value={land.currentStatus} />
-                          </small>
-                        </td>
-
-                        <td>{land.currentOwnerId || "—"}</td>
-
-                        <td>{land.surveyNumber || "—"}</td>
-
-                        <td>
-                          {[
-                            land.villageCode,
-                            land.tehsilCode,
-                            land.districtCode,
-                            land.stateCode,
-                          ]
-                            .filter(Boolean)
-                            .join(", ") || "—"}
-                        </td>
-
-                        <td>
-                          {land.totalArea ?? "—"} {land.areaUnit || ""}
-                        </td>
-
-                        <td>
-                          <div className="account-area">
-                            <button
-                              className="button button-primary"
-                              disabled={actionId === land.landId}
-                              onClick={() => approveApplication(land.landId)}
-                            >
-                              {actionId === land.landId
-                                ? "Working..."
-                                : "Approve"}
-                            </button>
-
-                            <button
-                              className="button button-outline"
-                              disabled={actionId === land.landId}
-                              onClick={() => rejectApplication(land.landId)}
-                            >
-                              Reject
-                            </button>
-                          </div>
-                        </td>
+              {loading ? (
+                <div className="loading-panel">
+                  <Spinner label="Loading applications..." />
+                </div>
+              ) : pending.length === 0 ? (
+                <div className="empty-state">
+                  <div className="empty-icon">✓</div>
+                  <h3>No pending applications</h3>
+                  <p>New owner applications will appear here.</p>
+                </div>
+              ) : (
+                <div className="table-wrap">
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th>APPLICATION ID</th>
+                        <th>OWNER</th>
+                        <th>SURVEY NUMBER</th>
+                        <th>LOCATION</th>
+                        <th>AREA</th>
+                        <th>ACTIONS</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+
+                    <tbody>
+                      {pending.map((land) => (
+                        <tr key={land.landId}>
+                          <td>
+                            <strong>{land.landId}</strong>
+                            <small>
+                              <Status value={land.currentStatus} />
+                            </small>
+                          </td>
+
+                          <td>{land.currentOwnerId || "—"}</td>
+                          <td>{land.surveyNumber || "—"}</td>
+
+                          <td>
+                            {[
+                              land.villageCode,
+                              land.tehsilCode,
+                              land.districtCode,
+                              land.stateCode,
+                            ].filter(Boolean).join(", ") || "—"}
+                          </td>
+
+                          <td>
+                            {land.totalArea ?? "—"} {land.areaUnit || ""}
+                          </td>
+
+                          <td>
+                            <div className="account-area">
+                              <button
+                                className="button button-primary"
+                                disabled={actionId === land.landId}
+                                onClick={() => approveApplication(land.landId)}
+                              >
+                                {actionId === land.landId
+                                  ? "Working..."
+                                  : "Approve"}
+                              </button>
+
+                              <button
+                                className="button button-outline"
+                                disabled={actionId === land.landId}
+                                onClick={() => rejectApplication(land.landId)}
+                              >
+                                Reject
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+
+            <section className="section-card">
+              <div className="section-heading">
+                <div>
+                  <h2>Accepted sales awaiting registration</h2>
+                  <p className="muted">
+                    Verify seller, buyer and parcel details before completing
+                    the ownership transfer.
+                  </p>
+                </div>
+
+                <span className="count-pill">
+                  {loading ? "Loading" : `${acceptedSales.length} awaiting`}
+                </span>
               </div>
-            )}
-          </section>
+
+              {loading ? (
+                <div className="loading-panel">
+                  <Spinner label="Loading accepted sales..." />
+                </div>
+              ) : acceptedSales.length === 0 ? (
+                <div className="empty-state">
+                  <h3>No accepted sales awaiting registration</h3>
+                  <p>Sales accepted by buyers will appear here.</p>
+                </div>
+              ) : (
+                <div className="sale-list">
+                  {acceptedSales.map((sale) => (
+                    <div className="section-card" key={sale.saleId}>
+                      <SaleLandDetails sale={sale} />
+
+                      <div className="party-grid">
+                        <PartyDetails
+                          title="Seller details"
+                          name={sale.sellerName}
+                          ownerId={sale.sellerOwnerId || sale.sellerId}
+                          phone={sale.sellerPhone}
+                          address={sale.sellerAddress}
+                          kycStatus={sale.sellerKycStatus}
+                        />
+
+                        <PartyDetails
+                          title="Buyer details"
+                          name={sale.buyerName}
+                          ownerId={sale.buyerOwnerId || sale.buyerId}
+                          phone={sale.buyerPhone}
+                          address={sale.buyerAddress}
+                          kycStatus={sale.buyerKycStatus}
+                        />
+                      </div>
+
+                      <div className="sale-actions">
+                        <button
+                          className="button button-primary"
+                          disabled={actionId === sale.landId}
+                          onClick={() => registerSale(sale.landId)}
+                        >
+                          {actionId === sale.landId
+                            ? "Registering..."
+                            : "Register ownership transfer"}
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          </>
         )}
 
         <section className="section-card">
@@ -626,7 +779,9 @@ export default function Dashboard() {
               <p>
                 {isOwner
                   ? "Submit a land application above to get started."
-                  : "There are no land parcels visible to this account yet."}
+                  : isBuyer
+                    ? "You will see land parcels here after ownership is transferred to you."
+                    : "There are no land parcels visible to this account yet."}
               </p>
             </div>
           ) : (
